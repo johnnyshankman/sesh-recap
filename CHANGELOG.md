@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.0
+
+- `sesh-recap setup` now suggests a summary model for your Mac's memory and downloads it through LM Studio.
+- Setup lists Whisper models already in LM Studio, and accepts any other by Hugging Face name or folder.
+
 ## 0.10.0
 
 - Renamed from dictate to sesh-recap. The command, settings folder (`~/.config/sesh-recap`) and default save folder (`~/Documents/sesh-recap`) changed to match.

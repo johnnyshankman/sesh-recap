@@ -22,7 +22,7 @@ Press Enter twice to stop.
 
 You need a Mac with Apple silicon (M1 or newer), macOS 14 or newer, and [Homebrew](https://brew.sh).
 
-**1. For summaries, install [LM Studio](https://lmstudio.ai/download)** and download your favorite text-to-summary model. See [Models](#models) for suggestions. You can skip this and add it later.
+**1. For summaries, install [LM Studio](https://lmstudio.ai/download)** and open it once. Setup can download a model for you, or you can download your favorite text-to-summary model yourself. See [Models](#models) for suggestions. You can skip this and add it later.
 
 **2. Install `sesh-recap`:**
 
@@ -34,7 +34,7 @@ cd sesh-recap
 ./install.sh
 ```
 
-**3. Answer the setup questions.** Setup starts by itself, asks for a save folder and models, then tests your mic. Without the summary model, everything is about a 3 GB download.
+**3. Answer the setup questions.** Setup starts by itself, asks for a save folder and models, downloads them, then tests your mic. Without the summary model, everything is about a 3 GB download.
 
 macOS will ask for two permissions for your terminal app: **Microphone**, and **Screen Recording**, which is how macOS lets it hear the call. No video is kept. Quit and reopen the terminal after allowing them.
 
@@ -58,32 +58,21 @@ Otherwise, experiment and use whatever runs comfortably. Starting points by memo
 
 `sesh-recap` was built and tested with the models in the last row, on a 64 GB M1 Max. `whisper-small-mlx` has had a short test. The other summary models are picked by size, so check their first summaries against the transcript.
 
-### Get the transcription model
+### Download them
 
-Pick one in `sesh-recap setup` and it downloads by itself.
+`sesh-recap setup` does it for you. It suggests models for your Mac's memory, downloads the ones you pick, and lists any you already have in LM Studio. Run it again any time to switch.
 
-### Get the summary model
+### Advanced: use other models
 
-**With LM Studio (easiest)**
-
-1. Open LM Studio and press `⌘2` to search for models.
-2. Paste a name from the table, or a Hugging Face link, and download it.
-3. Run `sesh-recap setup` and pick it from the list.
-
-**From Hugging Face**
-
-LM Studio still runs the model, so put it in LM Studio's folder as `publisher/model`:
+**Summaries:** download any chat model in LM Studio (press `⌘2` to search), then pick it in `sesh-recap setup`. To download from Hugging Face yourself, put the model in LM Studio's folder as `publisher/model`:
 
 ```bash
 brew install hf
 hf download mlx-community/gemma-4-26b-a4b-it-8bit \
   --local-dir ~/.lmstudio/models/mlx-community/gemma-4-26b-a4b-it-8bit
-sesh-recap setup
 ```
 
-### Switch models later
-
-Run `sesh-recap setup` again. To use a different Whisper model, set `transcription_model` in `~/.config/sesh-recap/config.toml` to its Hugging Face name or to a folder you downloaded. It must be in [MLX format](https://huggingface.co/collections/mlx-community/whisper).
+**Transcription:** in setup, choose "Another model" and enter a Hugging Face name or a folder. It must be a [Whisper model in MLX format](https://huggingface.co/collections/mlx-community/whisper). LM Studio can download Whisper models but can't run them, so an error when you load one there is normal. `sesh-recap` runs them itself.
 
 ## Use
 
