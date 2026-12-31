@@ -1,0 +1,15 @@
+# Allow only the project's own files, so a recording or transcript can't be committed by accident.
+/*
+!/.github/
+!/.gitignore
+!/CHANGELOG.md
+!/LICENSE
+!/README.md
+!/capture.swift
+!/dictate
+!/dictate.1
+!/install.sh
+!/prompt.txt
+!/requirements.txt
+!/test_dictate.py
+!/uninstall.sh

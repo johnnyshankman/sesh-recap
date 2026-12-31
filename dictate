@@ -1,0 +1,783 @@
+#!/usr/bin/env python3
+"""Record therapy sessions held over video call, transcribe who said what, and summarize them.
+Everything runs on this Mac."""
+import argparse
+import glob
+import json
+import os
+import platform
+import re
+import select
+import shutil
+import subprocess
+import sys
+import termios
+import threading
+import time
+import tomllib
+import urllib.error
+import urllib.request
+from datetime import datetime
+
+VERSION = "0.9.0"
+CONFIG = os.path.expanduser("~/.config/dictate/config.toml")
+SHARE = os.path.expanduser("~/.local/share/dictate")
+CAPTURE = os.path.join(SHARE, "capture")
+PROMPT = os.path.join(SHARE, "prompt.txt")
+LMS = os.path.expanduser("~/.lmstudio/bin/lms")
+LMSTUDIO_MODELS = os.path.expanduser("~/.lmstudio/models")
+WHISPER_MODELS = [
+    ("mlx-community/whisper-large-v3-turbo", "most accurate, 1.6 GB"),
+    ("mlx-community/whisper-small-mlx", "for Macs with 8 GB of memory, 0.5 GB"),
+]
+SILENCE = 0.001
+SUMMARY_CONTEXT = 32768      # tokens; grows if a transcript needs more
+SUMMARY_MAX_TOKENS = 8000
+SUMMARY_TEMPERATURE = 0.1
+NOT_HEARD_AFTER = 45         # seconds before warning that a side was never heard
+SILENT_AFTER = 300           # seconds of silence before warning mid-session
+CONFIRM_WITHIN = 3           # seconds to press Enter a second time
+SETTINGS = {}
+
+
+# --- Settings ---
+
+def load_settings():
+    try:
+        with open(CONFIG, "rb") as f:
+            c = tomllib.load(f)
+        SETTINGS.update(
+            folder=os.path.expanduser(c["folder"]),
+            speakers=(c["me"], c["therapist"]),
+            whisper=c["transcription_model"],
+            summary_model=c["summary_model"],
+            prompt=os.path.expanduser(c["prompt"]) if c.get("prompt") else PROMPT)
+    except FileNotFoundError:
+        sys.exit("dictate is not set up yet. Run: dictate setup")
+    except tomllib.TOMLDecodeError as e:
+        sys.exit(f"Mistake in {CONFIG}: {e}")
+    except KeyError as e:
+        sys.exit(f"Missing setting {e} in {CONFIG}. Add it, or run: dictate setup")
+
+
+def write_settings(folder, whisper, summary_model, me="Me", therapist="Therapist", prompt=""):
+    def q(s):
+        return json.dumps(s, ensure_ascii=False)   # also valid TOML
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    with open(CONFIG + ".new", "w", encoding="utf-8") as f:
+        f.write(f"""# Settings for dictate. Edit here, or run: dictate setup
+
+# Where sessions are saved.
+folder = {q(folder)}
+
+# Speaker names in transcripts and summaries.
+me = {q(me)}
+therapist = {q(therapist)}
+
+# A Whisper model in MLX format: a Hugging Face name or a folder.
+transcription_model = {q(whisper)}
+
+# A chat model downloaded in LM Studio. Leave empty for no summaries.
+summary_model = {q(summary_model)}
+
+# Your own summary prompt file. Leave empty for the built-in one.
+prompt = {q(prompt)}
+""")
+    os.replace(CONFIG + ".new", CONFIG)
+
+
+def find_whisper(name, download=True):
+    """Folder for a Whisper model. Goes online only if it was never downloaded."""
+    if name.startswith(("/", "~")):
+        path = os.path.expanduser(name)
+        return path if os.path.isdir(path) else None
+    local = os.path.join(LMSTUDIO_MODELS, name)
+    if os.path.isdir(local):
+        return local
+    from huggingface_hub import snapshot_download
+    try:
+        return snapshot_download(name, local_files_only=True)
+    except Exception:
+        if not download:
+            return None
+    print(f"Downloading {name}...", file=sys.stderr)
+    try:
+        return snapshot_download(name)
+    except Exception as e:
+        sys.exit(f"Could not download {name}: {e}")
+
+
+# --- Files ---
+
+def unique(stem, ext):
+    """A path that does not exist yet, so nothing is ever overwritten."""
+    path, n = stem + ext, 2
+    while os.path.exists(path):
+        path, n = f"{stem}-{n}{ext}", n + 1
+    return path
+
+
+def save(text, path):
+    with open(path, "x", encoding="utf-8") as f:
+        f.write(text + "\n")
+    print(f"Saved {path}", file=sys.stderr)
+
+
+def newest(ext, what):
+    """Newest session file. Names start with the session's date and time."""
+    files = [f for f in glob.glob(os.path.join(glob.escape(SETTINGS["folder"]), "[0-9]*" + ext))]
+    if not files:
+        sys.exit(f"No {what} in {SETTINGS['folder']} yet.")
+    return max(files, key=lambda f: (os.path.basename(f)[:19], os.path.getmtime(f)))
+
+
+# --- Recording ---
+
+def start_recording(path):
+    capture = subprocess.Popen([CAPTURE], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    encoder = subprocess.Popen(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
+         "-f", "s16le", "-ar", "16000", "-ac", "2", "-i", "pipe:0",
+         "-c:a", "aac", "-b:a", "64k", "-aac_ms", "0",
+         "-movflags", "+empty_moov+default_base_moof", "-frag_duration", "1000000",
+         "-flush_packets", "1", path],
+        stdin=capture.stdout,
+    )
+    capture.stdout.close()
+    return capture, encoder
+
+
+class Status:
+    """One calm line: elapsed time and whether each side is being heard."""
+
+    def __init__(self, capture):
+        self.started = None
+        self.heard = [None, None]
+        self.shown = ""
+        self.lock = threading.Lock()
+        self.reader = threading.Thread(target=self.read, args=(capture.stderr,), daemon=True)
+        self.reader.start()
+
+    def read(self, stream):
+        for line in stream:
+            line = line.decode(errors="replace").rstrip()
+            if line == "@started":
+                self.started = time.monotonic()
+            elif line.startswith("@heard "):
+                self.heard[int(line[7:])] = time.monotonic()
+            elif line and " capture[" not in line:   # skip macOS log noise
+                with self.lock:
+                    self.clear()
+                    print(line, file=sys.stderr, flush=True)
+
+    def side(self, ch, now):
+        last = self.heard[ch]
+        if last is None:
+            return "⚠ not heard yet" if now - self.started > NOT_HEARD_AFTER else "…"
+        if now - last > SILENT_AFTER:
+            return f"⚠ silent {int(now - last) // 60} min"
+        return "✓"
+
+    def clear(self):
+        if self.shown:
+            print("\r\033[K", end="", file=sys.stderr, flush=True)
+            self.shown = ""
+
+    def draw(self, confirming):
+        if self.started is None or not sys.stderr.isatty():
+            return
+        now = time.monotonic()
+        t = int(now - self.started)
+        clock = f"{t // 3600}:{t // 60 % 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60:02d}:{t % 60:02d}"
+        line = f"● {clock}   " + "   ".join(f"{who} {self.side(ch, now)}" for ch, who in enumerate(SETTINGS["speakers"]))
+        if confirming:
+            line += "   Enter again to stop"
+        with self.lock:
+            if line != self.shown:
+                print("\r\033[K" + line, end="", file=sys.stderr, flush=True)
+                self.shown = line
+
+
+def wait_for_double_enter(encoder, status):
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd) if os.isatty(fd) else None
+    first = None
+    try:
+        if old:   # hide typing, and stop Ctrl+Z from pausing the recording
+            new = termios.tcgetattr(fd)
+            new[3] &= ~(termios.ECHO | termios.ICANON)
+            new[6][termios.VSUSP] = b"\0"
+            termios.tcsetattr(fd, termios.TCSADRAIN, new)
+        while encoder.poll() is None:
+            if first is not None and time.monotonic() - first > CONFIRM_WITHIN:
+                first = None
+            status.draw(first is not None)
+            if not select.select([fd], [], [], 0.25)[0]:
+                continue
+            keys = os.read(fd, 1024)
+            if not keys:
+                return
+            for _ in range(keys.count(b"\n")):
+                if first is not None:
+                    return
+                first = time.monotonic()
+        status.clear()
+        print("\aRecording stopped early. Transcribing what was captured.", file=sys.stderr)
+    finally:
+        if old:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        if status.shown:
+            print(file=sys.stderr)
+
+
+def stop_recording(capture, encoder):
+    for proc in (capture, encoder):   # ending capture lets the encoder finish the file
+        if proc is capture and proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+# --- Transcribing ---
+
+def remove_echo(mic, played):
+    """Subtract what the Mac played from the mic track, for calls without headphones.
+
+    Learns how the room changes the sound (delay, echo, tone) by fitting the mic
+    spectrum to recent frames of the played audio, then removes that part.
+    Returns the cleaned mic, or None if the mic did not pick up the speakers.
+    """
+    import numpy as np
+    n, hop, rate = 1024, 256, 16000
+    window = np.sqrt(np.hanning(n + 1)[:-1]).astype(np.float32)
+    past, ahead = 16, 4                        # hear echo from 64 ms early to 256 ms late
+    taps = past + ahead + 1
+
+    # Line the tracks up first. Mic and speaker clocks differ slightly, so measure
+    # the delay (within half a second) every 8 seconds and follow it.
+    size, reach = 1 << 18, rate // 2
+    centers, delays = [], []
+    for i in range(0, max(1, len(mic) - rate), size // 2):
+        a, b = mic[i:i + size], played[i:i + size]
+        if np.abs(b).max(initial=0) < SILENCE:
+            continue
+        c = np.fft.rfft(a, 2 * size) * np.conj(np.fft.rfft(b, 2 * size))
+        corr = np.fft.irfft(c / (np.abs(c) + 1e-9))
+        near = np.concatenate([corr[-reach:], corr[:reach + 1]])
+        peak = int(np.argmax(np.abs(near)))
+        if np.abs(near[peak]) > 8 * np.sqrt((near ** 2).mean()):
+            centers.append(i + len(a) / 2)
+            delays.append(peak - reach)
+    if not centers:
+        return None                            # no shared sound: headphones
+    smooth = [float(np.median(delays[max(0, i - 2):i + 3])) for i in range(len(delays))]
+    at = np.arange(len(mic), dtype=np.float64)
+    ref = np.interp(at - np.interp(at, centers, smooth), at, played, left=0, right=0).astype(np.float32)
+
+    def stft(x):
+        frames = np.lib.stride_tricks.sliding_window_view(x, n)[::hop]
+        return np.fft.rfft(frames * window, axis=1).astype(np.complex64)
+
+    block = 30 * rate // hop * hop
+    pad = n + (past + ahead) * hop
+    count = -(-len(mic) // block)
+    mic_p = np.pad(mic, (pad, pad + block))
+    ref_p = np.pad(ref, (pad, pad + block))
+
+    def load(b):
+        lo = b * block
+        m, r = stft(mic_p[lo:lo + block + 2 * pad]), stft(ref_p[lo:lo + block + 2 * pad])
+        t = np.arange(past, len(r) - ahead)
+        lagged = np.stack([r[t - k] for k in range(-ahead, past + 1)], axis=2)   # time, freq, tap
+        return m, t, lagged
+
+    def stats(b):
+        m, t, x = load(b)
+        x = x.transpose(1, 0, 2)
+        xh = x.conj().transpose(0, 2, 1)
+        return xh @ x, (xh @ m[t].T[:, :, None])[:, :, 0]
+
+    cache = {}
+    out = np.zeros(len(mic_p), np.float32)
+    for b in range(count):
+        # Fit over this half minute and its neighbors, so a short burst is not overfitted.
+        near_blocks = [j for j in (b - 1, b, b + 1) if 0 <= j < count]
+        for j in near_blocks:
+            if j not in cache:
+                cache[j] = stats(j)
+        cache.pop(b - 2, None)
+        auto = sum(cache[j][0] for j in near_blocks)
+        with_mic = sum(cache[j][1] for j in near_blocks)
+        power = np.trace(auto, axis1=1, axis2=2).real / taps
+        auto = auto + (0.001 * power + 1e-3)[:, None, None] * np.eye(taps)
+        room = np.linalg.solve(auto, with_mic[:, :, None])[:, :, 0]
+        m, t, x = load(b)
+        echo = np.einsum("tfk,fk->tf", x, room)
+        left = m.copy()
+        left[t] -= echo
+        # Turn down what the fit missed wherever echo dominates.
+        e, l = np.abs(echo) ** 2, np.abs(left[t]) ** 2
+        left[t] *= np.maximum(l / (l + 2 * e + 1e-9), 0.03)
+        frames = np.fft.irfft(left, axis=1).astype(np.float32) * window / 2
+        piece = np.zeros((len(frames) - 1) * hop + n, np.float32)
+        for k in range(n // hop):
+            part = frames[k::n // hop].reshape(-1)
+            piece[k * hop:k * hop + len(part)] += part
+        lo = b * block + pad
+        out[lo:lo + block] = piece[pad:pad + block]
+    return out[pad:pad + len(mic)]
+
+
+def channel_words(audio, speaker):
+    """Transcribe one side of the call into timed words."""
+    import mlx_whisper
+    if audio.size == 0 or float(abs(audio).max()) < SILENCE:
+        print(f"WARNING: no sound on the {speaker} side.", file=sys.stderr)
+        return []
+    result = mlx_whisper.transcribe(
+        audio, path_or_hf_repo=find_whisper(SETTINGS["whisper"]), condition_on_previous_text=False,
+        word_timestamps=True, hallucination_silence_threshold=2.0)
+    return [w for seg in result["segments"] for w in seg.get("words", [])]
+
+
+def drop_echoed_words(words, cleaned, mic, played_words):
+    """Drop mic words that were really the speakers: echo removal took away nearly
+    all their sound, or much of it and the call has the same word at that moment."""
+    def plain(w):
+        return re.sub(r"\W", "", w["word"].lower())
+    kept = []
+    for w in words:
+        start = int(w["start"] * 16000)
+        span = slice(start, max(int(w["end"] * 16000), start + 1600))
+        left = float((cleaned[span] ** 2).sum() / ((mic[span] ** 2).sum() + 1e-9))
+        same = any(abs(p["start"] - w["start"]) < 1 and plain(p) == plain(w) for p in played_words)
+        if left > (0.5 if same else 0.1):
+            kept.append(w)
+    return kept
+
+
+def to_phrases(words, audio, speaker):
+    """Join words into (start, speaker, text) phrases, split at pauses."""
+    import numpy as np
+    phrases = []
+    for word in words:
+        if phrases and word["start"] - phrases[-1][1] < 0.8:
+            phrases[-1][1] = word["end"]
+            phrases[-1][2] += word["word"]
+        else:
+            phrases.append([word["start"], word["end"], word["word"]])
+    # Drop phrases where this side was near silent: Whisper invented them,
+    # or they are faint bleed from the other speaker.
+    frames = audio[:audio.size // 1600 * 1600].reshape(-1, 1600)
+    loud = float(np.percentile(np.sqrt((frames ** 2).mean(axis=1)), 99)) if len(frames) else 0
+    kept = []
+    for start, end, text in phrases:
+        part = audio[int(start * 16000):max(int(end * 16000), int(start * 16000) + 1600)]
+        if part.size and float(np.sqrt((part ** 2).mean())) > 0.03 * loud:
+            kept.append((start, speaker, text.strip()))
+    return kept
+
+
+def transcript_of(path):
+    import numpy as np
+    raw = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-f", "s16le", "-ar", "16000", "-"],
+        stdout=subprocess.PIPE, check=True).stdout
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels",
+         "-of", "csv=p=0", path], stdout=subprocess.PIPE, check=True).stdout
+    if probe.strip() != b"2":
+        sys.exit(f"Not a dictate recording: {path}")
+    audio = np.frombuffer(raw, np.int16).reshape(-1, 2).astype(np.float32) / 32768
+    mic, played = np.ascontiguousarray(audio[:, 0]), np.ascontiguousarray(audio[:, 1])
+    played_words = channel_words(played, SETTINGS["speakers"][1])
+    cleaned = remove_echo(mic, played)
+    if cleaned is None:
+        mic_words = channel_words(mic, SETTINGS["speakers"][0])
+    else:
+        print("The mic picked up the speakers. Removing that echo.", file=sys.stderr)
+        mic_words = drop_echoed_words(channel_words(cleaned, SETTINGS["speakers"][0]), cleaned, mic, played_words)
+        mic = cleaned
+    phrases = to_phrases(mic_words, mic, SETTINGS["speakers"][0]) + to_phrases(played_words, played, SETTINGS["speakers"][1])
+    turns = []
+    for start, speaker, text in sorted(phrases):
+        if turns and turns[-1][1] == speaker:
+            turns[-1][2] += " " + text
+        else:
+            turns.append([start, speaker, text])
+    return "\n".join(f"[{int(t) // 60:02d}:{int(t) % 60:02d}] {who}: {text}" for t, who, text in turns)
+
+
+# --- Summarizing ---
+
+def lms(*args):
+    r = subprocess.run([LMS, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"LM Studio error (lms {args[0]}): {(r.stderr or r.stdout).strip()}")
+    return r.stdout
+
+
+def chat_models():
+    """Chat models downloaded in LM Studio, as {name: details}."""
+    return {m["modelKey"]: m for m in json.loads(lms("ls", "--json")) if m["type"] == "llm"}
+
+
+def build_messages(transcript):
+    """Fill the prompt file: text under SYSTEM PROMPT and USER MESSAGE headings."""
+    try:
+        with open(SETTINGS["prompt"], encoding="utf-8") as f:
+            template = f.read()
+    except FileNotFoundError:
+        sys.exit(f"Prompt file not found: {SETTINGS['prompt']}")
+    m = re.search(r"^=== SYSTEM PROMPT.*?===$\n(.*?)^=== USER MESSAGE.*?===$\n(.*)",
+                  template, re.S | re.M)
+    if not m or not re.search(r"<transcript>.*?</transcript>", m[2], re.S):
+        sys.exit(f"{SETTINGS['prompt']} needs a SYSTEM PROMPT heading, a USER MESSAGE heading, "
+                 "and <transcript></transcript> tags in the user message.")
+    user = re.sub(r"<transcript>.*?</transcript>",
+                  lambda _: f"<transcript>\n{transcript.strip()}\n</transcript>",
+                  m[2], count=1, flags=re.S)
+    me, therapist = SETTINGS["speakers"]
+    system = m[1].replace("{me}", me).replace("{therapist}", therapist)
+    return [{"role": "system", "content": system.strip()}, {"role": "user", "content": user.strip()}]
+
+
+def read_stream(response):
+    """Collect a streamed reply into (text, finish_reason)."""
+    text, reason = [], None
+    for line in response:
+        line = line.decode("utf-8").strip()
+        if not line.startswith("data:") or line == "data: [DONE]":
+            continue
+        event = json.loads(line[5:])
+        if "error" in event:
+            sys.exit(f"LM Studio could not summarize: {event['error']}")
+        for choice in event.get("choices", []):
+            text.append(choice.get("delta", {}).get("content") or "")
+            reason = choice.get("finish_reason") or reason
+    return "".join(text).strip(), reason
+
+
+def generate(messages, context):
+    """Run the prompt in LM Studio, leaving its server and models as we found them."""
+    if not os.path.exists(LMS):
+        sys.exit("LM Studio's command-line tool was not found. Open LM Studio once, then retry.")
+    model_name = SETTINGS["summary_model"]
+    models = chat_models()   # exact names only, because lms load can pick a near match
+    if model_name not in models:
+        sys.exit(f"Summary model not downloaded in LM Studio: {model_name}\n"
+                 f"Available: {', '.join(models) or 'none'}\nChange it in {CONFIG}")
+    if context > models[model_name]["maxContextLength"]:
+        sys.exit(f"This needs a {context}-token context, but {model_name} allows at most {models[model_name]['maxContextLength']}.")
+    started_server = loaded = False
+    model = None
+    try:
+        for m in json.loads(lms("ps", "--json")):
+            if m["modelKey"] == model_name:
+                if m["contextLength"] < context:
+                    sys.exit(f"{model_name} is loaded with a {m['contextLength']}-token context, "
+                             f"but this needs {context}. Eject it in LM Studio, then retry.")
+                model = m["identifier"]
+                print("Using the model already loaded in LM Studio. It will stay loaded.", file=sys.stderr)
+                break
+        if not json.loads(lms("server", "status", "--json"))["running"]:
+            started_server = True
+            lms("server", "start", "--bind", "127.0.0.1")
+        port = json.loads(lms("server", "status", "--json"))["port"]
+        if model is None:
+            print(f"Loading {model_name}...", file=sys.stderr)
+            loaded = True
+            model = "dictate-summary"
+            # The TTL unloads it even if this process is killed.
+            lms("load", model_name, "-c", str(context), "--parallel", "1",
+                "--identifier", model, "--ttl", "600", "-y")
+        print("Summarizing. This can take a few minutes.", file=sys.stderr)
+        # Streamed because LM Studio writes complete non-streamed replies to its log files.
+        body = json.dumps({"model": model, "messages": messages, "stream": True,
+                           "temperature": SUMMARY_TEMPERATURE, "max_tokens": SUMMARY_MAX_TOKENS})
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",
+                                     body.encode(), {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=1800) as r:
+                return read_stream(r)
+        except urllib.error.HTTPError as e:
+            sys.exit(f"LM Studio could not summarize: {e.read().decode(errors='replace')[:500]}")
+        except OSError as e:
+            sys.exit(f"Lost contact with LM Studio: {e}")
+    finally:
+        if loaded:
+            subprocess.run([LMS, "unload", model], stdin=subprocess.DEVNULL, capture_output=True)
+        if started_server:
+            subprocess.run([LMS, "server", "stop"], stdin=subprocess.DEVNULL, capture_output=True)
+
+
+# --- Setup and checks ---
+
+def memory_gb():
+    return int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout) / 2**30
+
+
+def fits(model):
+    """Leave room for macOS and other apps."""
+    return model["sizeBytes"] / 2**30 * 1.15 < memory_gb() * 0.7
+
+
+def checks():
+    """Yield (ok, what, how to fix). ok is None for a warning."""
+    yield platform.machine() == "arm64", "Apple silicon Mac", "dictate needs an M1 or newer."
+    yield shutil.which("ffmpeg") is not None, "ffmpeg", "Run: brew install ffmpeg"
+    built = os.access(CAPTURE, os.X_OK)
+    yield built, "Recorder", "Run install.sh from the dictate folder."
+    if built:
+        out = subprocess.run([CAPTURE, "--check"], capture_output=True, text=True).stdout
+        where = "System Settings > Privacy & Security > "
+        yield "mic permission: true" in out, "Microphone permission", f"Allow your terminal app in {where}Microphone, then reopen it."
+        yield ("screen recording permission: true" in out, "Screen Recording permission (to hear the call)",
+               f"Allow your terminal app in {where}Screen Recording, then reopen it.")
+    if not SETTINGS:
+        return
+    yield (find_whisper(SETTINGS["whisper"], download=False) is not None,
+           f"Transcription model: {SETTINGS['whisper']}", "Run: dictate setup")
+    name = SETTINGS["summary_model"]
+    if not name:
+        yield None, "Summaries are off", "To turn them on, run: dictate setup"
+    elif not os.path.exists(LMS):
+        yield False, "LM Studio", "Install it from https://lmstudio.ai and open it once."
+    else:
+        model = chat_models().get(name)
+        yield model is not None, f"Summary model: {name}", "Download it in LM Studio, or run: dictate setup"
+        if model and not fits(model):
+            yield None, "Summary model may be too big for this Mac's memory", "Pick a smaller one with: dictate setup"
+        yield os.path.isfile(SETTINGS["prompt"]), "Summary prompt", f"Not found: {SETTINGS['prompt']}"
+    free = shutil.disk_usage(os.path.expanduser("~")).free / 2**30
+    yield True if free > 5 else None, f"Disk space: {free:.0f} GB free", "Free up some space."
+
+
+def report(results):
+    good = True
+    for ok, what, fix in results:
+        print(f"  {'✓' if ok else '!' if ok is None else '✗'} {what}" + ("" if ok else f"\n      {fix}"))
+        good = good and ok is not False
+    return good
+
+
+def ask(question, default):
+    return input(f"{question} [{default}]: ").strip() or default
+
+
+def choose(question, options, default=0):
+    """Pick from [(value, description)] by number."""
+    print(question)
+    for i, (_, text) in enumerate(options, 1):
+        print(f"  {i}. {text}")
+    while True:
+        answer = ask("Number", str(default + 1))
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return options[int(answer) - 1][0]
+        print(f"Type a number from 1 to {len(options)}.")
+
+
+def test_recording(seconds=10):
+    """Listen to both sides briefly. Nothing is saved."""
+    print("Talk for 10 seconds. You'll also hear a few chimes, which stand in for your therapist.")
+    capture = subprocess.Popen([CAPTURE], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    status = Status(capture)
+    try:
+        end = time.monotonic() + 15
+        while status.started is None and capture.poll() is None and time.monotonic() < end:
+            time.sleep(0.1)
+        if status.started is None:
+            status.reader.join(1)
+            return False
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            subprocess.run(["afplay", "/System/Library/Sounds/Glass.aiff"])
+            time.sleep(0.5)
+    finally:
+        if capture.poll() is None:
+            capture.terminate()
+        capture.wait()
+    mic, call = (t is not None for t in status.heard)
+    return report([(mic, "Heard you", "Check the mic in System Settings > Sound > Input."),
+                   (call, "Heard the Mac's sound", "Check the Screen Recording permission, and that sound is not muted.")])
+
+
+def setup():
+    if not sys.stdin.isatty():
+        sys.exit("dictate setup asks questions, so run it in a terminal.")
+    old = {}
+    if os.path.exists(CONFIG):
+        try:
+            load_settings()
+            old = dict(SETTINGS)
+            SETTINGS.clear()
+        except SystemExit:   # damaged, or from an old version
+            backup = unique(CONFIG, ".old")
+            os.replace(CONFIG, backup)
+            print(f"Could not read your settings, so they were moved to {backup}\n")
+    print("Setting up dictate. Press Enter to accept each default.\n\nChecking this Mac:")
+    results = list(checks())
+    report(results)
+    if any(ok is False for ok, what, _ in results if "permission" not in what):
+        sys.exit("\nFix the items marked ✗, then run: dictate setup")
+
+    folder = ask("\nWhere should sessions be saved?", old.get("folder", "~/Documents/dictate"))
+    try:
+        os.makedirs(os.path.expanduser(folder), exist_ok=True)
+    except OSError as e:
+        sys.exit(f"Can't use that folder: {e}")
+
+    options = [(name, f"{name} ({about})") for name, about in WHISPER_MODELS]
+    if old.get("whisper") and old["whisper"] not in dict(options):
+        options.append((old["whisper"], f"{old['whisper']} (current)"))
+    names = [name for name, _ in options]
+    pick = names.index(old["whisper"]) if old.get("whisper") else (0 if memory_gb() > 12 else 1)
+    whisper = choose("\nWhich transcription model?", options, pick)
+    if find_whisper(whisper) is None:
+        sys.exit(f"Model folder not found: {whisper}")
+
+    summary = ""
+    models = chat_models() if os.path.exists(LMS) else {}
+    if models:
+        options = [(name, f"{name} ({m['sizeBytes'] / 2**30:.0f} GB{'' if fits(m) else ', may be too big for this Mac'})")
+                   for name, m in models.items()] + [("", "No summaries")]
+        names = [name for name, _ in options]
+        fitting = [i for i, m in enumerate(models.values()) if fits(m)]
+        pick = names.index(old["summary_model"]) if old.get("summary_model") in names else (fitting or [len(models)])[0]
+        summary = choose("\nWhich LM Studio model should write summaries?", options, pick)
+    else:
+        print("\nSummaries need LM Studio (https://lmstudio.ai) and a chat model downloaded in it.\n"
+              "They are off for now. Run dictate setup again to add them.")
+
+    me, therapist = old.get("speakers", ("Me", "Therapist"))
+    prompt = old.get("prompt", PROMPT)
+    write_settings(folder, whisper, summary, me, therapist, "" if prompt == PROMPT else prompt)
+    load_settings()
+    print(f"\nSettings saved to {CONFIG}")
+
+    if ask("\nTest your mic and the call sound now? Nothing is saved. (y/n)", "y").lower().startswith("y"):
+        if not test_recording():
+            sys.exit("\nThe test did not pass. Fix the problem above, then run: dictate doctor --test")
+    print("\nReady. Before a session, get your therapist's OK to record and put on headphones if you can.\n"
+          "Then run: dictate record")
+
+
+def doctor(test):
+    load_settings()
+    print(f"dictate {VERSION}\nSettings: {CONFIG}\nSessions: {SETTINGS['folder']}\n")
+    good = report(checks())
+    if good and test:
+        print()
+        good = test_recording()
+    if not good:
+        sys.exit(1)
+
+
+# --- Commands ---
+
+def record():
+    if not os.access(CAPTURE, os.X_OK):
+        sys.exit("The recorder is missing. Run install.sh from the dictate folder.")
+    os.makedirs(SETTINGS["folder"], exist_ok=True)
+    path = unique(os.path.join(SETTINGS["folder"], datetime.now().strftime("%Y-%m-%d_%H-%M-%S")), ".m4a")
+    # Keep the Mac awake until this process exits.
+    subprocess.Popen(["caffeinate", "-di", "-w", str(os.getpid())])
+    capture, encoder = start_recording(path)
+    try:
+        print("Press Enter twice to stop.", file=sys.stderr)
+        wait_for_double_enter(encoder, Status(capture))
+    finally:
+        stop_recording(capture, encoder)
+        if os.path.exists(path) and os.path.getsize(path) < 2000:
+            os.remove(path)
+        elif os.path.exists(path):
+            print(f"Saved {path}", file=sys.stderr)
+    if not os.path.exists(path):
+        sys.exit("Nothing was recorded. See the message above, or run: dictate doctor")
+    transcript = transcribe(path)
+    if SETTINGS["summary_model"]:
+        summarize(transcript)
+
+
+def transcribe(path):
+    if not os.path.isfile(path):
+        sys.exit(f"Recording not found: {path}")
+    print("Transcribing. This can take a few minutes.", file=sys.stderr)
+    text = transcript_of(path)
+    if not text:
+        sys.exit(f"No speech found in {path}")
+    out = unique(os.path.splitext(path)[0], ".txt")
+    save(text, out)
+    return out
+
+
+def summarize(path):
+    if not SETTINGS["summary_model"]:
+        sys.exit("Summaries are off. To turn them on, run: dictate setup")
+    if not path.endswith(".txt") or not os.path.isfile(path):
+        sys.exit(f"Not a transcript (.txt) file: {path}")
+    with open(path, encoding="utf-8") as f:
+        transcript = f.read()
+    if not transcript.strip():
+        sys.exit(f"Transcript is empty: {path}")
+    messages = build_messages(transcript)
+    # A token is about 4 bytes of English and 3 of most other writing, so this leaves headroom.
+    needed = sum(len(m["content"].encode()) for m in messages) // 3 + SUMMARY_MAX_TOKENS
+    text, reason = generate(messages, max(SUMMARY_CONTEXT, needed))
+    if reason != "stop" or not text:
+        sys.exit(f"The summary came back incomplete ({reason}), so it was not saved.")
+    save(text, unique(path[:-len(".txt")] + ".summary", ".md"))
+
+
+def last():
+    path = newest(".txt", "sessions")
+    summaries = glob.glob(glob.escape(path[:-len(".txt")]) + ".summary*.md")
+    if summaries:
+        path = max(summaries, key=os.path.getmtime)
+    print(path)
+    subprocess.run(["open", path], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="dictate", description=__doc__, epilog="Full manual: man dictate",
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version", version=f"dictate {VERSION}")
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    commands.add_parser("record", help="record a session, then transcribe and summarize it")
+    commands.add_parser("last", help="open the newest summary")
+    p = commands.add_parser("transcribe", help="redo a transcript from a saved recording")
+    p.add_argument("file", nargs="?", help="recording (.m4a); default: the newest")
+    p = commands.add_parser("summarize", help="redo a summary from a transcript")
+    p.add_argument("file", nargs="?", help="transcript (.txt); default: the newest")
+    commands.add_parser("setup", help="choose settings and test your mic")
+    p = commands.add_parser("doctor", help="check that everything works")
+    p.add_argument("--test", action="store_true", help="also make a 10-second test recording, not saved")
+    args = parser.parse_args()
+    os.umask(0o077)   # only this user can read what we write
+    if args.command is None:
+        parser.print_help()
+    elif args.command == "setup":
+        setup()
+    elif args.command == "doctor":
+        doctor(args.test)
+    else:
+        load_settings()
+        if args.command == "record":
+            record()
+        elif args.command == "last":
+            last()
+        elif args.command == "transcribe":
+            transcribe(args.file or newest(".m4a", "recordings"))
+        elif args.command == "summarize":
+            summarize(args.file or newest(".txt", "transcripts"))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.", file=sys.stderr)
+        sys.exit(130)

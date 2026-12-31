@@ -1,0 +1,21 @@
+name: Test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install numpy
+      - run: python test_dictate.py
+      - run: swiftc -O -o /tmp/capture capture.swift
+      - run: mandoc -T lint -W error dictate.1
+      - run: bash -n install.sh && bash -n uninstall.sh

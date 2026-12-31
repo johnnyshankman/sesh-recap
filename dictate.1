@@ -1,0 +1,88 @@
+.Dd December 31, 2026
+.Dt DICTATE 1
+.Os
+.Sh NAME
+.Nm dictate
+.Nd record, transcribe and summarize therapy sessions held over video call
+.Sh SYNOPSIS
+.Nm
+.Cm record
+.Nm
+.Cm last
+.Nm
+.Cm transcribe
+.Op Ar recording
+.Nm
+.Cm summarize
+.Op Ar transcript
+.Nm
+.Cm setup
+.Nm
+.Cm doctor
+.Op Fl -test
+.Nm
+.Fl -version | Fl -help
+.Sh DESCRIPTION
+.Nm
+records both sides of a video call, writes a transcript that shows who said what, and summarizes it.
+Everything runs on this Mac.
+.Pp
+Get your therapist's agreement before recording.
+.Bl -tag -width Ds
+.It Cm record
+Record a session.
+Press Enter twice to stop.
+The transcript follows, then the summary if summaries are on.
+All sound the Mac plays counts as the therapist, so quit other apps that make noise.
+.It Cm last
+Open the newest session's summary, or its transcript if there is no summary.
+.It Cm transcribe Op Ar recording
+Make a new transcript from a saved recording.
+Uses the newest if none is given.
+.It Cm summarize Op Ar transcript
+Make a new summary from a transcript.
+Uses the newest if none is given.
+.It Cm setup
+Choose settings, download the transcription model and test the mic.
+.It Cm doctor Op Fl -test
+Check that everything needed is in place.
+With
+.Fl -test ,
+also listen for 10 seconds without saving anything.
+.El
+.Sh STATUS LINE
+While recording,
+.Nm
+shows the elapsed time and each side's state:
+.Bl -tag -width "not heard yet" -compact
+.It …
+Not heard yet.
+.It ✓
+Heard in the last 5 minutes.
+.It ⚠ not heard yet
+Nothing in the first 45 seconds.
+.It ⚠ silent
+Nothing for 5 minutes or more.
+.El
+.Sh FILES
+.Bl -tag -width Ds -compact
+.It Pa ~/.config/dictate/config.toml
+Settings.
+.It Pa ~/Documents/dictate/
+Sessions, unless changed in setup.
+Each has a recording
+.Pq .m4a ,
+a transcript
+.Pq .txt
+and a summary
+.Pq .summary.md .
+Nothing is ever overwritten.
+.El
+.Sh EXIT STATUS
+0 on success, 1 on failure, 2 for a mistyped command, 130 if cancelled.
+.Sh SEE ALSO
+.Lk https://github.com/johnnyshankman/dictate
+.Sh CAVEATS
+Transcripts and summaries contain mistakes.
+Check the recording before relying on a quote.
+Without headphones, small words can be lost when both people talk at once.
