@@ -22,7 +22,7 @@ Press Enter twice to stop.
 
 You need a Mac with Apple silicon (M1 or newer), macOS 14 or newer, and [Homebrew](https://brew.sh).
 
-**1. For summaries, install [LM Studio](https://lmstudio.ai/download)** and open it once. Setup can download a model for you, or you can download your favorite text-to-summary model yourself. See [Models](#models) for suggestions. You can skip this and add it later.
+**1. Optional: install [LM Studio](https://lmstudio.ai/download)** and open it once. It's only needed for summaries. Without it, you still get recordings and transcripts, and you can add it later. Setup can download a model for you, or you can download your favorite text-to-summary model yourself. See [Models](#models) for suggestions.
 
 **2. Install `sesh-recap`:**
 
@@ -40,7 +40,7 @@ macOS will ask for two permissions for your terminal app: **Microphone**, and **
 
 ## Models
 
-`sesh-recap` uses two models: one to transcribe and one to summarize.
+`sesh-recap` uses two models: one to transcribe, and an optional one to summarize, which runs in LM Studio.
 
 **Recommended, if your Mac can handle them:**
 
