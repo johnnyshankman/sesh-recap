@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install numpy
-      - run: python test_dictate.py
+      - run: python test_sesh_recap.py
       - run: swiftc -O -o /tmp/capture capture.swift
-      - run: mandoc -T lint -W error dictate.1
+      - run: mandoc -T lint -W error sesh-recap.1
       - run: bash -n install.sh && bash -n uninstall.sh

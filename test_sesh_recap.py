@@ -16,8 +16,8 @@ import numpy as np
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCRIPT = os.path.join(HERE, "dictate")
-d = SourceFileLoader("dictate", SCRIPT).load_module()
+SCRIPT = os.path.join(HERE, "sesh-recap")
+d = SourceFileLoader("sesh_recap", SCRIPT).load_module()
 RATE = 16000
 
 
@@ -54,7 +54,7 @@ class Settings(Base):
         self.assertEqual(d.SETTINGS["prompt"], d.PROMPT)
 
     def test_problems_are_explained(self):
-        with self.assertRaisesRegex(SystemExit, "dictate setup"):
+        with self.assertRaisesRegex(SystemExit, "sesh-recap setup"):
             d.load_settings()
         os.makedirs(os.path.dirname(d.CONFIG))
         for text, message in (('folder = "x"', "Missing setting 'me'"), ("folder = ", "Mistake in")):
@@ -264,13 +264,13 @@ class CommandLine(unittest.TestCase):
                                   stdin=subprocess.DEVNULL, env={**os.environ, "HOME": home})
 
     def test_version_help_and_errors(self):
-        self.assertEqual(self.run_cli("--version").stdout.strip(), f"dictate {d.VERSION}")
+        self.assertEqual(self.run_cli("--version").stdout.strip(), f"sesh-recap {d.VERSION}")
         with open(f"{HERE}/CHANGELOG.md") as f:
             self.assertIn(f"## {d.VERSION}", f.read())
         self.assertIn("record", self.run_cli().stdout)
         self.assertEqual(self.run_cli("nonsense").returncode, 2)
         r = self.run_cli("record")
-        self.assertEqual((r.returncode, "dictate setup" in r.stderr), (1, True))
+        self.assertEqual((r.returncode, "sesh-recap setup" in r.stderr), (1, True))
         self.assertIn("run it in a terminal", self.run_cli("setup").stderr)
 
 
