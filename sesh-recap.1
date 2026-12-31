@@ -13,6 +13,10 @@
 .Cm transcribe
 .Op Ar recording
 .Nm
+.Cm transcribe Fl -one-mic
+.Op Fl -first Cm me | therapist
+.Ar recording
+.Nm
 .Cm summarize
 .Op Ar transcript
 .Nm
@@ -39,6 +43,13 @@ Open the newest session's summary, or its transcript if there is no summary.
 .It Cm transcribe Op Ar recording
 Make a new transcript from a saved recording.
 Uses the newest if none is given.
+.It Cm transcribe Fl -one-mic Oo Fl -first Cm me | therapist Oc Ar recording
+Experimental.
+Label two speakers in a recording made with a single mic, such as a phone voice memo.
+.Fl -first
+says who speaks first; the default is the therapist.
+Needs
+.Ql ./install.sh --one-mic .
 .It Cm summarize Op Ar transcript
 Make a new summary from a transcript.
 Uses the newest if none is given.

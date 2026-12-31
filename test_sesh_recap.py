@@ -103,6 +103,28 @@ class Transcripts(Base):
         self.assertEqual([w["word"] for w in kept], [" mine", " kept"])
 
 
+class OneMic(Base):
+    def test_voice_times_stay_exact(self):
+        """The library returns extra frames per piece, which must not shift later times."""
+        class Model:
+            def init_streaming_state(self):
+                return 0
+
+            def feed(self, piece, n, sample_rate):
+                probs = np.zeros((65, 4))
+                probs[:, 2 if n % 2 else 0] = 1       # speakers take turns, piece by piece
+                return mock.Mock(speaker_probs=probs), n + 1
+        with mock.patch.object(d, "load_voice_model", Model):
+            voices = d.voice_activity(np.zeros(1280 * 64 * 100, np.float32))
+        self.assertEqual(voices.shape, (6400, 2))
+        self.assertEqual([int(voices[64 * i + 1].argmax()) for i in (0, 1, 98, 99)], [0, 1, 0, 1])
+
+    def test_words_go_to_the_more_active_voice(self):
+        voices = np.array([[0.9, 0.1]] * 25 + [[0.2, 0.8]] * 25)
+        words = [dict(start=0.5, end=0.9, word=" Hi."), dict(start=3.0, end=3.4, word=" Hello."), dict(start=9.0, end=9.5, word=" Late.")]
+        self.assertEqual([who for who, _ in d.words_by_voice(words, voices)], [0, 1, 1])
+
+
 class Echo(unittest.TestCase):
     def setUp(self):
         rng = np.random.default_rng(0)

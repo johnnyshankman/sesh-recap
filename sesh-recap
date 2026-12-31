@@ -30,6 +30,8 @@ WHISPER_MODELS = [
     ("mlx-community/whisper-large-v3-turbo", "most accurate, 1.6 GB"),
     ("mlx-community/whisper-small-mlx", "for Macs with 8 GB of memory, 0.5 GB"),
 ]
+VOICE_MODEL = "mlx-community/diar_streaming_sortformer_4spk-v2.1-fp16"
+VOICE_MODEL_VERSION = "e23e6404bd9859e93edbf94a740eb1c7fc58f12e"
 SILENCE = 0.001
 SUMMARY_CONTEXT = 32768      # tokens; grows if a transcript needs more
 SUMMARY_MAX_TOKENS = 8000
@@ -381,6 +383,75 @@ def to_phrases(words, audio, speaker):
     return kept
 
 
+def load_voice_model():
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    try:
+        from huggingface_hub import snapshot_download
+        from mlx_audio.vad import load
+    except ImportError:
+        sys.exit("--one-mic needs an extra install. In the sesh-recap folder, run: ./install.sh --one-mic")
+    try:   # offline once downloaded
+        path = snapshot_download(VOICE_MODEL, revision=VOICE_MODEL_VERSION, local_files_only=True)
+    except Exception:
+        print("Downloading the speaker model (236 MB)...", file=sys.stderr)
+        path = snapshot_download(VOICE_MODEL, revision=VOICE_MODEL_VERSION)
+    return load(path)
+
+
+def voice_activity(audio):
+    """How likely each of the two main speakers is talking, per 80 ms frame."""
+    import numpy as np
+    # Feed it in pieces: given a whole session, the library needs 17 GB at once.
+    # Pieces are whole frames long, and extra edge frames are cut, so times stay exact.
+    frame, frames = 1280, 64
+    size = frame * frames
+    model = load_voice_model()
+    state = model.init_streaming_state()
+    probs = np.zeros((-(-len(audio) // size) * frames, 4), np.float32)
+    for i in range(0, len(audio), size):
+        piece = np.pad(audio[i:i + size], (0, max(0, i + size - len(audio))))
+        result, state = model.feed(piece, state, sample_rate=16000)
+        found = np.array(result.speaker_probs).reshape(-1, 4)[:frames]
+        probs[i // frame:i // frame + len(found)] = found
+    main = np.sort(np.argsort(probs.sum(axis=0))[-2:])   # model numbers speakers by first appearance
+    return probs[:, main]
+
+
+def words_by_voice(words, voices):
+    """Pair each word with speaker 0 or 1, whoever was more active while it was said."""
+    labeled = []
+    for w in words:
+        a = min(max(0, int((w["start"] - 0.1) / 0.08)), len(voices) - 1)
+        b = max(a + 1, int((w["end"] + 0.1) / 0.08) + 1)
+        labeled.append((int(voices[a:b].mean(axis=0).argmax()), w))
+    return labeled
+
+
+def one_mic_transcript_of(path, names):
+    """Label two speakers heard by a single mic. names are in the order they first speak."""
+    import numpy as np
+    raw = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
+        stdout=subprocess.PIPE)
+    if raw.returncode != 0:
+        sys.exit(f"Could not read audio from {path}")
+    audio = np.frombuffer(raw.stdout, np.int16).astype(np.float32) / 32768
+    if audio.size < 16000 or float(abs(audio).max()) < SILENCE:
+        sys.exit(f"No sound found in {path}")
+    voices = voice_activity(audio)
+    turns = []
+    for who, word in words_by_voice(channel_words(audio, "recorded"), voices):
+        if turns and turns[-1][1] == names[who]:
+            turns[-1][2] += word["word"]
+        else:
+            turns.append([word["start"], names[who], word["word"]])
+    return format_turns(turns)
+
+
+def format_turns(turns):
+    return "\n".join(f"[{int(t) // 60:02d}:{int(t) % 60:02d}] {who}: {text.strip()}" for t, who, text in turns)
+
+
 def transcript_of(path):
     import numpy as np
     raw = subprocess.run(
@@ -408,7 +479,7 @@ def transcript_of(path):
             turns[-1][2] += " " + text
         else:
             turns.append([start, speaker, text])
-    return "\n".join(f"[{int(t) // 60:02d}:{int(t) % 60:02d}] {who}: {text}" for t, who, text in turns)
+    return format_turns(turns)
 
 
 # --- Summarizing ---
@@ -702,11 +773,11 @@ def record():
         summarize(transcript)
 
 
-def transcribe(path):
+def transcribe(path, one_mic_names=None):
     if not os.path.isfile(path):
         sys.exit(f"Recording not found: {path}")
     print("Transcribing. This can take a few minutes.", file=sys.stderr)
-    text = transcript_of(path)
+    text = one_mic_transcript_of(path, one_mic_names) if one_mic_names else transcript_of(path)
     if not text:
         sys.exit(f"No speech found in {path}")
     out = unique(os.path.splitext(path)[0], ".txt")
@@ -750,6 +821,10 @@ def main():
     commands.add_parser("last", help="open the newest summary")
     p = commands.add_parser("transcribe", help="redo a transcript from a saved recording")
     p.add_argument("file", nargs="?", help="recording (.m4a); default: the newest")
+    p.add_argument("--one-mic", action="store_true",
+                   help="EXPERIMENTAL: the recording was made with a single mic, such as a phone")
+    p.add_argument("--first", choices=["me", "therapist"], default="therapist",
+                   help="with --one-mic, who speaks first (default: therapist)")
     p = commands.add_parser("summarize", help="redo a summary from a transcript")
     p.add_argument("file", nargs="?", help="transcript (.txt); default: the newest")
     commands.add_parser("setup", help="choose settings and test your mic")
@@ -770,7 +845,11 @@ def main():
         elif args.command == "last":
             last()
         elif args.command == "transcribe":
-            transcribe(args.file or newest(".m4a", "recordings"))
+            if args.one_mic and not args.file:
+                parser.error("--one-mic needs a recording")
+            me, therapist = SETTINGS["speakers"]
+            names = (me, therapist) if args.first == "me" else (therapist, me)
+            transcribe(args.file or newest(".m4a", "recordings"), names if args.one_mic else None)
         elif args.command == "summarize":
             summarize(args.file or newest(".txt", "transcripts"))
 

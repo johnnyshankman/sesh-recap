@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Experimental: `sesh-recap transcribe --one-mic` labels two speakers in a recording made with one mic, such as a phone voice memo.
+
 ## 0.10.0
 
 - Renamed from dictate to sesh-recap. The command, settings folder (`~/.config/sesh-recap`) and default save folder (`~/Documents/sesh-recap`) changed to match.
