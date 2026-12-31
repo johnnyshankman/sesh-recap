@@ -6,7 +6,9 @@
 
 **Record, transcribe and summarize your therapy sessions, entirely on your Mac.**
 
-`sesh-recap` records a session you have over video call, writes down who said what, and gives you a summary to look back on. No account, no cloud, no subscription. Once the models are downloaded, it works offline.
+`sesh-recap` records a session you have over video call, writes down who said what, and gives you a summary to look back on.
+
+**Your sessions stay private.** Recordings, transcripts and summaries are made and saved on your Mac, and `sesh-recap` never uploads them. There's no account, cloud or tracking. Once the models are downloaded, it works offline, and the code is open for anyone to check.
 
 ```console
 $ sesh-recap record
