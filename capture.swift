@@ -1,6 +1,6 @@
 // Records the default mic (left) and Mac audio output (right) on one timeline.
-// Writes 16 kHz stereo s16le to stdout until SIGTERM. Built for `dictate record`.
-// Stderr lines starting with @ are status for dictate: @started, @heard 0 (mic), @heard 1 (Mac audio).
+// Writes 16 kHz stereo s16le to stdout until SIGTERM. Built for `sesh-recap record`.
+// Stderr lines starting with @ are status for sesh-recap: @started, @heard 0 (mic), @heard 1 (Mac audio).
 import AVFoundation
 import AppKit
 import CoreAudio
@@ -182,7 +182,7 @@ Task {
     }
     timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
     timer.setEventHandler {
-        if getppid() == 1 { mixer.flush(delay: 0); exit(0) }   // dictate is gone
+        if getppid() == 1 { mixer.flush(delay: 0); exit(0) }   // sesh-recap is gone
         mixer.flush(delay: 1.0)
     }
     timer.resume()

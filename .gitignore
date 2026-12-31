@@ -6,10 +6,10 @@
 !/LICENSE
 !/README.md
 !/capture.swift
-!/dictate
-!/dictate.1
+!/sesh-recap
+!/sesh-recap.1
 !/install.sh
 !/prompt.txt
 !/requirements.txt
-!/test_dictate.py
+!/test_sesh_recap.py
 !/uninstall.sh

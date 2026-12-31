@@ -19,9 +19,9 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 
-VERSION = "0.9.0"
-CONFIG = os.path.expanduser("~/.config/dictate/config.toml")
-SHARE = os.path.expanduser("~/.local/share/dictate")
+VERSION = "0.10.0"
+CONFIG = os.path.expanduser("~/.config/sesh-recap/config.toml")
+SHARE = os.path.expanduser("~/.local/share/sesh-recap")
 CAPTURE = os.path.join(SHARE, "capture")
 PROMPT = os.path.join(SHARE, "prompt.txt")
 LMS = os.path.expanduser("~/.lmstudio/bin/lms")
@@ -53,11 +53,11 @@ def load_settings():
             summary_model=c["summary_model"],
             prompt=os.path.expanduser(c["prompt"]) if c.get("prompt") else PROMPT)
     except FileNotFoundError:
-        sys.exit("dictate is not set up yet. Run: dictate setup")
+        sys.exit("sesh-recap is not set up yet. Run: sesh-recap setup")
     except tomllib.TOMLDecodeError as e:
         sys.exit(f"Mistake in {CONFIG}: {e}")
     except KeyError as e:
-        sys.exit(f"Missing setting {e} in {CONFIG}. Add it, or run: dictate setup")
+        sys.exit(f"Missing setting {e} in {CONFIG}. Add it, or run: sesh-recap setup")
 
 
 def write_settings(folder, whisper, summary_model, me="Me", therapist="Therapist", prompt=""):
@@ -65,7 +65,7 @@ def write_settings(folder, whisper, summary_model, me="Me", therapist="Therapist
         return json.dumps(s, ensure_ascii=False)   # also valid TOML
     os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
     with open(CONFIG + ".new", "w", encoding="utf-8") as f:
-        f.write(f"""# Settings for dictate. Edit here, or run: dictate setup
+        f.write(f"""# Settings for sesh-recap. Edit here, or run: sesh-recap setup
 
 # Where sessions are saved.
 folder = {q(folder)}
@@ -390,7 +390,7 @@ def transcript_of(path):
         ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels",
          "-of", "csv=p=0", path], stdout=subprocess.PIPE, check=True).stdout
     if probe.strip() != b"2":
-        sys.exit(f"Not a dictate recording: {path}")
+        sys.exit(f"Not a sesh-recap recording: {path}")
     audio = np.frombuffer(raw, np.int16).reshape(-1, 2).astype(np.float32) / 32768
     mic, played = np.ascontiguousarray(audio[:, 0]), np.ascontiguousarray(audio[:, 1])
     played_words = channel_words(played, SETTINGS["speakers"][1])
@@ -490,7 +490,7 @@ def generate(messages, context):
         if model is None:
             print(f"Loading {model_name}...", file=sys.stderr)
             loaded = True
-            model = "dictate-summary"
+            model = "sesh-recap-summary"
             # The TTL unloads it even if this process is killed.
             lms("load", model_name, "-c", str(context), "--parallel", "1",
                 "--identifier", model, "--ttl", "600", "-y")
@@ -527,10 +527,10 @@ def fits(model):
 
 def checks():
     """Yield (ok, what, how to fix). ok is None for a warning."""
-    yield platform.machine() == "arm64", "Apple silicon Mac", "dictate needs an M1 or newer."
+    yield platform.machine() == "arm64", "Apple silicon Mac", "sesh-recap needs an M1 or newer."
     yield shutil.which("ffmpeg") is not None, "ffmpeg", "Run: brew install ffmpeg"
     built = os.access(CAPTURE, os.X_OK)
-    yield built, "Recorder", "Run install.sh from the dictate folder."
+    yield built, "Recorder", "Run install.sh from the sesh-recap folder."
     if built:
         out = subprocess.run([CAPTURE, "--check"], capture_output=True, text=True).stdout
         where = "System Settings > Privacy & Security > "
@@ -540,17 +540,17 @@ def checks():
     if not SETTINGS:
         return
     yield (find_whisper(SETTINGS["whisper"], download=False) is not None,
-           f"Transcription model: {SETTINGS['whisper']}", "Run: dictate setup")
+           f"Transcription model: {SETTINGS['whisper']}", "Run: sesh-recap setup")
     name = SETTINGS["summary_model"]
     if not name:
-        yield None, "Summaries are off", "To turn them on, run: dictate setup"
+        yield None, "Summaries are off", "To turn them on, run: sesh-recap setup"
     elif not os.path.exists(LMS):
         yield False, "LM Studio", "Install it from https://lmstudio.ai and open it once."
     else:
         model = chat_models().get(name)
-        yield model is not None, f"Summary model: {name}", "Download it in LM Studio, or run: dictate setup"
+        yield model is not None, f"Summary model: {name}", "Download it in LM Studio, or run: sesh-recap setup"
         if model and not fits(model):
-            yield None, "Summary model may be too big for this Mac's memory", "Pick a smaller one with: dictate setup"
+            yield None, "Summary model may be too big for this Mac's memory", "Pick a smaller one with: sesh-recap setup"
         yield os.path.isfile(SETTINGS["prompt"]), "Summary prompt", f"Not found: {SETTINGS['prompt']}"
     free = shutil.disk_usage(os.path.expanduser("~")).free / 2**30
     yield True if free > 5 else None, f"Disk space: {free:.0f} GB free", "Free up some space."
@@ -607,7 +607,7 @@ def test_recording(seconds=10):
 
 def setup():
     if not sys.stdin.isatty():
-        sys.exit("dictate setup asks questions, so run it in a terminal.")
+        sys.exit("sesh-recap setup asks questions, so run it in a terminal.")
     old = {}
     if os.path.exists(CONFIG):
         try:
@@ -618,13 +618,13 @@ def setup():
             backup = unique(CONFIG, ".old")
             os.replace(CONFIG, backup)
             print(f"Could not read your settings, so they were moved to {backup}\n")
-    print("Setting up dictate. Press Enter to accept each default.\n\nChecking this Mac:")
+    print("Setting up sesh-recap. Press Enter to accept each default.\n\nChecking this Mac:")
     results = list(checks())
     report(results)
     if any(ok is False for ok, what, _ in results if "permission" not in what):
-        sys.exit("\nFix the items marked ✗, then run: dictate setup")
+        sys.exit("\nFix the items marked ✗, then run: sesh-recap setup")
 
-    folder = ask("\nWhere should sessions be saved?", old.get("folder", "~/Documents/dictate"))
+    folder = ask("\nWhere should sessions be saved?", old.get("folder", "~/Documents/sesh-recap"))
     try:
         os.makedirs(os.path.expanduser(folder), exist_ok=True)
     except OSError as e:
@@ -650,7 +650,7 @@ def setup():
         summary = choose("\nWhich LM Studio model should write summaries?", options, pick)
     else:
         print("\nSummaries need LM Studio (https://lmstudio.ai) and a chat model downloaded in it.\n"
-              "They are off for now. Run dictate setup again to add them.")
+              "They are off for now. Run sesh-recap setup again to add them.")
 
     me, therapist = old.get("speakers", ("Me", "Therapist"))
     prompt = old.get("prompt", PROMPT)
@@ -660,14 +660,14 @@ def setup():
 
     if ask("\nTest your mic and the call sound now? Nothing is saved. (y/n)", "y").lower().startswith("y"):
         if not test_recording():
-            sys.exit("\nThe test did not pass. Fix the problem above, then run: dictate doctor --test")
+            sys.exit("\nThe test did not pass. Fix the problem above, then run: sesh-recap doctor --test")
     print("\nReady. Before a session, get your therapist's OK to record and put on headphones if you can.\n"
-          "Then run: dictate record")
+          "Then run: sesh-recap record")
 
 
 def doctor(test):
     load_settings()
-    print(f"dictate {VERSION}\nSettings: {CONFIG}\nSessions: {SETTINGS['folder']}\n")
+    print(f"sesh-recap {VERSION}\nSettings: {CONFIG}\nSessions: {SETTINGS['folder']}\n")
     good = report(checks())
     if good and test:
         print()
@@ -680,7 +680,7 @@ def doctor(test):
 
 def record():
     if not os.access(CAPTURE, os.X_OK):
-        sys.exit("The recorder is missing. Run install.sh from the dictate folder.")
+        sys.exit("The recorder is missing. Run install.sh from the sesh-recap folder.")
     os.makedirs(SETTINGS["folder"], exist_ok=True)
     path = unique(os.path.join(SETTINGS["folder"], datetime.now().strftime("%Y-%m-%d_%H-%M-%S")), ".m4a")
     # Keep the Mac awake until this process exits.
@@ -696,7 +696,7 @@ def record():
         elif os.path.exists(path):
             print(f"Saved {path}", file=sys.stderr)
     if not os.path.exists(path):
-        sys.exit("Nothing was recorded. See the message above, or run: dictate doctor")
+        sys.exit("Nothing was recorded. See the message above, or run: sesh-recap doctor")
     transcript = transcribe(path)
     if SETTINGS["summary_model"]:
         summarize(transcript)
@@ -716,7 +716,7 @@ def transcribe(path):
 
 def summarize(path):
     if not SETTINGS["summary_model"]:
-        sys.exit("Summaries are off. To turn them on, run: dictate setup")
+        sys.exit("Summaries are off. To turn them on, run: sesh-recap setup")
     if not path.endswith(".txt") or not os.path.isfile(path):
         sys.exit(f"Not a transcript (.txt) file: {path}")
     with open(path, encoding="utf-8") as f:
@@ -742,9 +742,9 @@ def last():
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="dictate", description=__doc__, epilog="Full manual: man dictate",
+    parser = argparse.ArgumentParser(prog="sesh-recap", description=__doc__, epilog="Full manual: man sesh-recap",
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--version", action="version", version=f"dictate {VERSION}")
+    parser.add_argument("--version", action="version", version=f"sesh-recap {VERSION}")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     commands.add_parser("record", help="record a session, then transcribe and summarize it")
     commands.add_parser("last", help="open the newest summary")
