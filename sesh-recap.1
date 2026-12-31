@@ -1,8 +1,8 @@
 .Dd December 31, 2026
-.Dt DICTATE 1
+.Dt SESH-RECAP 1
 .Os
 .Sh NAME
-.Nm dictate
+.Nm sesh-recap
 .Nd record, transcribe and summarize therapy sessions held over video call
 .Sh SYNOPSIS
 .Nm
@@ -66,9 +66,9 @@ Nothing for 5 minutes or more.
 .El
 .Sh FILES
 .Bl -tag -width Ds -compact
-.It Pa ~/.config/dictate/config.toml
+.It Pa ~/.config/sesh-recap/config.toml
 Settings.
-.It Pa ~/Documents/dictate/
+.It Pa ~/Documents/sesh-recap/
 Sessions, unless changed in setup.
 Each has a recording
 .Pq .m4a ,
@@ -81,7 +81,7 @@ Nothing is ever overwritten.
 .Sh EXIT STATUS
 0 on success, 1 on failure, 2 for a mistyped command, 130 if cancelled.
 .Sh SEE ALSO
-.Lk https://github.com/johnnyshankman/dictate
+.Lk https://github.com/johnnyshankman/sesh-recap
 .Sh CAVEATS
 Transcripts and summaries contain mistakes.
 Check the recording before relying on a quote.
