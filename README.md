@@ -1,10 +1,16 @@
 # sesh-recap
 
-Keep track of your therapy sessions. `sesh-recap` records a session you have over video call, writes down who said what, and gives you a summary to look back on.
+[![Test](https://github.com/johnnyshankman/sesh-recap/actions/workflows/test.yml/badge.svg)](https://github.com/johnnyshankman/sesh-recap/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![macOS 14+, Apple silicon](https://img.shields.io/badge/macOS_14+-Apple_silicon-lightgrey.svg)
 
-**Everything stays on your Mac.** No account, no cloud, no subscription. Once the models are downloaded, it works offline.
+**Record, transcribe and summarize your therapy sessions, entirely on your Mac.**
 
-```
+Join a video call, run one command, and get a transcript of who said what plus a summary to look back on.
+
+**Your sessions stay private.** Everything is made and saved on your Mac, and nothing is ever uploaded. No account, cloud or tracking. It works offline once the models are downloaded.
+
+```console
 $ sesh-recap record
 Press Enter twice to stop.
 ● 12:34   Me ✓   Therapist ✓
@@ -12,96 +18,91 @@ Press Enter twice to stop.
 
 ## Install
 
-You need a Mac with Apple silicon (M1 or newer) and macOS 14 or newer.
+Needs Apple silicon (M1 or newer), macOS 14 or newer, and [Homebrew](https://brew.sh).
 
-```bash
-xcode-select --install
-brew install ffmpeg python@3.13
-git clone https://github.com/johnnyshankman/sesh-recap.git
-cd sesh-recap
-./install.sh
-```
+1. **Optional, for summaries:** install [LM Studio](https://lmstudio.ai/download) and open it once. Download your favorite text-to-summary model, or let setup get one for you.
+2. Install `sesh-recap` (about 3 GB with the transcription model):
 
-This starts a short setup that picks a save folder and models, then tests your mic. It downloads about 3 GB in total.
+   ```bash
+   xcode-select --install
+   brew install ffmpeg python@3.13
+   git clone https://github.com/johnnyshankman/sesh-recap.git
+   cd sesh-recap
+   ./install.sh
+   ```
 
-**For summaries**, first install [LM Studio](https://lmstudio.ai) and download a chat model in it. You can skip this and add it later with `sesh-recap setup`.
-
-macOS will ask for two permissions for your terminal app: **Microphone**, and **Screen Recording**, which is how macOS lets it hear the call. No video is kept. Quit and reopen the terminal after allowing them.
+3. Answer the setup questions. Allow **Microphone** and **Screen Recording** for your terminal, then reopen it. Screen Recording is how macOS lets it hear the call. No video is kept.
 
 ## Use
 
 1. **Get your therapist's OK to record.** Some places require it by law.
-2. Put on headphones if you can, and quit other apps that make noise.
-3. Join the call and run `sesh-recap record`.
-4. Check that both names show `✓` once each of you has spoken.
-5. When you're done, **press Enter twice**. The transcript and summary follow in a few minutes.
-6. Run `sesh-recap last` to read the summary.
-
-Keep the lid open and the Mac plugged in.
+2. Put on headphones if you can, and keep the Mac open and plugged in.
+3. Run `sesh-recap record`, and check that both names show `✓` once you've each spoken.
+4. **Press Enter twice** to stop. The transcript and summary follow in a few minutes.
 
 | Command | What it does |
 |---|---|
-| `sesh-recap record` | Record a session, then transcribe and summarize it |
+| `sesh-recap record` | Record, transcribe and summarize a session |
 | `sesh-recap last` | Open the newest summary |
-| `sesh-recap transcribe [FILE]` | Redo a transcript, by default the newest |
-| `sesh-recap summarize [FILE]` | Redo a summary, by default the newest |
-| `sesh-recap setup` | Change settings and test your mic |
-| `sesh-recap doctor` | Check that everything works |
+| `sesh-recap transcribe [FILE]` | Redo a transcript (default: newest) |
+| `sesh-recap summarize [FILE]` | Redo a summary (default: newest) |
+| `sesh-recap setup` | Change models and settings |
+| `sesh-recap doctor --test` | Check everything, including your mic |
 
-See `man sesh-recap` for details.
+Sessions are saved in `~/Documents/sesh-recap` as a recording (`.m4a`), transcript (`.txt`) and summary (`.summary.md`). **They aren't encrypted, so turn on FileVault.** Backups and iCloud will copy them if they cover that folder.
 
-## Your files
+## Models
 
-Each session is saved in `~/Documents/sesh-recap`, named by date and time:
+Setup suggests models for your Mac's memory, downloads them, and lists any already in LM Studio.
 
-```
-2026-01-15_14-00-03.m4a          recording, about 20 MB for 45 minutes
-2026-01-15_14-00-03.txt          transcript
-2026-01-15_14-00-03.summary.md   summary
-```
+**Recommended, if your Mac can handle them:** [`mlx-community/whisper-large-v3-turbo`](https://huggingface.co/mlx-community/whisper-large-v3-turbo) and [`gemma-4-26b-a4b-it`](https://huggingface.co/mlx-community/gemma-4-26b-a4b-it-8bit). Otherwise, experiment and use whatever runs comfortably:
 
-Only your Mac account can read them, and nothing is ever overwritten. **They are not encrypted beyond your disk's own encryption, so turn on FileVault.** Backups and synced folders, such as iCloud Documents, will copy them.
+| Memory | Transcription | Summaries (download size) |
+|---|---|---|
+| 8 GB | [`whisper-small-mlx`](https://huggingface.co/mlx-community/whisper-small-mlx) | [`google/gemma-4-e2b`](https://lmstudio.ai/models/google/gemma-4-e2b) (4 GB), or none |
+| 16-24 GB | `whisper-large-v3-turbo` | [`google/gemma-4-12b`](https://lmstudio.ai/models/google/gemma-4-12b) (7 GB) |
+| 32-36 GB | `whisper-large-v3-turbo` | [`google/gemma-4-26b-a4b`](https://lmstudio.ai/models/google/gemma-4-26b-a4b), 4-bit (16 GB) |
+| 48 GB+ | `whisper-large-v3-turbo` | [`gemma-4-26b-a4b-it`](https://huggingface.co/mlx-community/gemma-4-26b-a4b-it-8bit), 8-bit (28 GB) |
 
-## What to expect
+Only the 48 GB+ row is well tested. The smaller Gemma models are suggested by size.
 
-- **Transcripts are good, not perfect.** Expect some wrong names and missed words. Check the recording before relying on a quote.
-- **Summaries can miss things that matter.** In testing, one skipped a point the two people disagreed on. A summary is a memory aid, not medical advice or a clinical record.
-- **Headphones are best.** On speakers, `sesh-recap` removes your therapist's voice from your mic track. It works well, but small words can go missing when you both talk at once.
-- **Speed:** on an M1 Max, a 45-minute session takes up to about 5 minutes to transcribe and 1 minute to summarize.
-- **Memory:** the default transcription model uses about 4 GB. Setup marks summary models that may be too big for your Mac. `gemma-4-26b-a4b-it`, which the prompt was written for, needs about 28 GB free.
+<details>
+<summary><b>Advanced: use other models</b></summary>
 
-**Not supported:** in-person sessions with one mic. With more than one other person on the call, they all share one name. Only English has been tested, and only on an M1 Max with macOS 14.
-
-## Settings
-
-Run `sesh-recap setup`, or edit `~/.config/sesh-recap/config.toml`:
-
-| Setting | What it does |
-|---|---|
-| `folder` | Where sessions are saved |
-| `me`, `therapist` | Names used in transcripts and summaries |
-| `transcription_model` | A Whisper model in MLX format |
-| `summary_model` | A chat model in LM Studio. Empty means no summaries |
-| `prompt` | Your own summary prompt. Copy `prompt.txt` from this folder as a start |
-
-## Something wrong?
-
-Run `sesh-recap doctor --test`. It checks everything and tells you how to fix what it finds.
-
-- **Transcribing or summarizing failed:** the recording is safe. Run `sesh-recap transcribe` or `sesh-recap summarize` to try again.
-- **Your therapist's words show up under your name:** use headphones or lower the volume.
-
-## Update or remove
+**Summaries:** download any chat model in LM Studio (`⌘2` to search), then pick it in setup. To download from Hugging Face yourself, put it in LM Studio's folder as `publisher/model`:
 
 ```bash
-git pull && ./install.sh   # update
-./uninstall.sh             # remove; your sessions are kept
+brew install hf
+hf download mlx-community/gemma-4-26b-a4b-it-8bit \
+  --local-dir ~/.lmstudio/models/mlx-community/gemma-4-26b-a4b-it-8bit
 ```
 
-## How it works
+**Transcription:** choose "Another model" in setup and enter the Hugging Face name or folder of a [Whisper model in MLX format](https://huggingface.co/collections/mlx-community/whisper). LM Studio can't run Whisper models, so ignore any error it shows for one. `sesh-recap` runs them itself.
 
-A small Swift program records your mic and the Mac's sound on separate channels, which is how `sesh-recap` knows who is speaking. [Whisper](https://github.com/openai/whisper) transcribes them through [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper), and a chat model in LM Studio writes the summary. The rest is one Python script, `sesh-recap`.
+</details>
 
-To run the tests: `~/.local/share/sesh-recap/venv/bin/python test_sesh_recap.py`
+## Limits
+
+- **Transcripts have mistakes.** Check the recording before relying on a quote.
+- **Summaries can miss important things.** They're a memory aid, not medical advice or a clinical record.
+- **Without headphones,** small words can go missing when you both talk at once.
+- **Two speakers, on a call.** Extra people on the call share one name, and in-person sessions aren't supported.
+- **Tested only in English,** on an M1 Max with macOS 14. There, 45 minutes takes about 5 minutes to transcribe and 1 to summarize.
+
+## Troubleshooting
+
+Start with `sesh-recap doctor --test`, which tells you how to fix what it finds.
+
+- **A step failed:** your recording is safe. Run `sesh-recap transcribe` or `sesh-recap summarize` again.
+- **Slow, or summaries fail:** pick a smaller summary model in setup.
+- **Your therapist's words are under your name:** use headphones or lower the volume.
+
+## More
+
+- **Settings**, including speaker names and your own summary prompt (start from `prompt.txt`): `~/.config/sesh-recap/config.toml`
+- **Manual:** `man sesh-recap`
+- **Update:** `git pull && ./install.sh`
+- **Remove:** `./uninstall.sh` (keeps your sessions)
+- **How it works:** a small Swift recorder keeps your mic and the call on separate channels, [mlx-whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) transcribes each one, and LM Studio runs the summary model.
 
 [MIT license](LICENSE)

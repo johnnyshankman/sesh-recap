@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 CONFIG = os.path.expanduser("~/.config/sesh-recap/config.toml")
 SHARE = os.path.expanduser("~/.local/share/sesh-recap")
 CAPTURE = os.path.join(SHARE, "capture")
@@ -29,6 +29,12 @@ LMSTUDIO_MODELS = os.path.expanduser("~/.lmstudio/models")
 WHISPER_MODELS = [
     ("mlx-community/whisper-large-v3-turbo", "most accurate, 1.6 GB"),
     ("mlx-community/whisper-small-mlx", "for Macs with 8 GB of memory, 0.5 GB"),
+]
+SUMMARY_MODELS = [   # name in LM Studio, what to download, download size in GB, least memory in GB
+    ("gemma-4-26b-a4b-it", "https://huggingface.co/mlx-community/gemma-4-26b-a4b-it-8bit", 28, 48),
+    ("google/gemma-4-26b-a4b", "google/gemma-4-26b-a4b", 16, 32),
+    ("google/gemma-4-12b", "google/gemma-4-12b", 7, 16),
+    ("google/gemma-4-e2b", "google/gemma-4-e2b", 4, 8),
 ]
 SILENCE = 0.001
 SUMMARY_CONTEXT = 32768      # tokens; grows if a transcript needs more
@@ -605,6 +611,34 @@ def test_recording(seconds=10):
                    (call, "Heard the Mac's sound", "Check the Screen Recording permission, and that sound is not muted.")])
 
 
+def lm_studio_whispers():
+    """Whisper models in MLX format already downloaded in LM Studio."""
+    return [os.path.relpath(os.path.dirname(p), LMSTUDIO_MODELS)
+            for p in sorted(glob.glob(os.path.join(LMSTUDIO_MODELS, "*", "*[Ww]hisper*", "config.json")))
+            if any(os.path.isfile(os.path.join(os.path.dirname(p), w)) for w in ("weights.safetensors", "weights.npz"))]
+
+
+def suggested_summary_model(installed):
+    """The best summary model for this Mac's memory, unless it is installed or won't fit on the disk."""
+    free = shutil.disk_usage(os.path.expanduser("~")).free / 1e9
+    best = next((m for m in SUMMARY_MODELS if memory_gb() >= m[3]), None)
+    return best if best and best[0] not in installed and free > best[2] + 5 else None
+
+
+def download_summary_model(name, source):
+    """Download through LM Studio. Returns the name LM Studio gave it, or "" if that failed."""
+    before = chat_models()
+    print(f"Downloading {name} in LM Studio...")
+    failed = subprocess.run([LMS, "get", source, "--yes"]).returncode != 0
+    after = chat_models()
+    new = [name] if name in after else [n for n in after if n not in before]
+    if failed or not new:
+        print(f"\nCould not download {name}, so summaries are off for now.\n"
+              "Download it in LM Studio, then run: sesh-recap setup")
+        return ""
+    return new[0]
+
+
 def setup():
     if not sys.stdin.isatty():
         sys.exit("sesh-recap setup asks questions, so run it in a terminal.")
@@ -630,27 +664,43 @@ def setup():
     except OSError as e:
         sys.exit(f"Can't use that folder: {e}")
 
-    options = [(name, f"{name} ({about})") for name, about in WHISPER_MODELS]
-    if old.get("whisper") and old["whisper"] not in dict(options):
-        options.append((old["whisper"], f"{old['whisper']} (current)"))
-    names = [name for name, _ in options]
-    pick = names.index(old["whisper"]) if old.get("whisper") else (0 if memory_gb() > 12 else 1)
+    names = list(dict.fromkeys([name for name, _ in WHISPER_MODELS] + lm_studio_whispers() + [old.get("whisper")]))
+    options = []
+    for name in filter(None, names):
+        notes = [dict(WHISPER_MODELS).get(name), "current" if name == old.get("whisper") else None,
+                 "already downloaded" if find_whisper(name, download=False) else None]
+        options.append((name, f"{name} ({', '.join(filter(None, notes))})" if any(notes) else name))
+    options.append(("", "Another model"))
+    pick = [name for name, _ in options].index(old.get("whisper") or WHISPER_MODELS[0 if memory_gb() > 12 else 1][0])
     whisper = choose("\nWhich transcription model?", options, pick)
+    while not whisper:
+        whisper = input("Hugging Face name or folder of a Whisper model in MLX format: ").strip()
+
+    summary, suggested = "", None
+    if os.path.exists(LMS):
+        models = chat_models()
+        suggested = suggested_summary_model(models)
+        options = [(name, f"{name} ({m['sizeBytes'] / 1e9:.0f} GB, already in LM Studio{'' if fits(m) else ', may be too big for this Mac'})")
+                   for name, m in models.items()]
+        if suggested:
+            options.append((suggested[0], f"{suggested[0]} (suggested for this Mac, {suggested[2]} GB download)"))
+        options.append(("", "No summaries"))
+        names = [name for name, _ in options]
+        good = [name for name, *_ in SUMMARY_MODELS if name in models and fits(models[name])] + [n for n, m in models.items() if fits(m)]
+        if old.get("summary_model") in names:
+            pick = names.index(old["summary_model"])
+        else:
+            pick = names.index(good[0]) if good else 0 if suggested and not models else len(models)
+        summary = choose("\nWhich summary model?", options, pick)
+    else:
+        print("\nSummaries need LM Studio, so they are off for now. To add them, install it from\n"
+              "https://lmstudio.ai, open it once, then run: sesh-recap setup")
+
+    print()
     if find_whisper(whisper) is None:
         sys.exit(f"Model folder not found: {whisper}")
-
-    summary = ""
-    models = chat_models() if os.path.exists(LMS) else {}
-    if models:
-        options = [(name, f"{name} ({m['sizeBytes'] / 2**30:.0f} GB{'' if fits(m) else ', may be too big for this Mac'})")
-                   for name, m in models.items()] + [("", "No summaries")]
-        names = [name for name, _ in options]
-        fitting = [i for i, m in enumerate(models.values()) if fits(m)]
-        pick = names.index(old["summary_model"]) if old.get("summary_model") in names else (fitting or [len(models)])[0]
-        summary = choose("\nWhich LM Studio model should write summaries?", options, pick)
-    else:
-        print("\nSummaries need LM Studio (https://lmstudio.ai) and a chat model downloaded in it.\n"
-              "They are off for now. Run sesh-recap setup again to add them.")
+    if suggested and summary == suggested[0]:
+        summary = download_summary_model(*suggested[:2])
 
     me, therapist = old.get("speakers", ("Me", "Therapist"))
     prompt = old.get("prompt", PROMPT)

@@ -203,13 +203,16 @@ class Summaries(Base):
 
 
 class Setup(Base):
-    def run_setup(self, answers, memory=64, models=None):
+    def run_setup(self, answers, memory=64, models=None, get=None):
         answers = iter(answers)
         d.SETTINGS.clear()
         with mock.patch("builtins.input", lambda _: next(answers)), mock.patch.object(sys, "stdin", mock.Mock(isatty=lambda: True)), \
                 mock.patch.object(d, "checks", lambda: [(True, "ok", "")]), mock.patch.object(d, "memory_gb", lambda: memory), \
                 mock.patch.object(d, "find_whisper", lambda name, download=True: "/found"), \
-                mock.patch.object(d, "LMS", SCRIPT if models else "/none"), mock.patch.object(d, "chat_models", lambda: models or {}):
+                mock.patch.object(d, "LMS", "/none" if models is None else SCRIPT), mock.patch.object(d, "chat_models", lambda: dict(models or {})), \
+                mock.patch.object(d, "lm_studio_whispers", lambda: ["me/whisper-mine"]), \
+                mock.patch.object(d.shutil, "disk_usage", lambda p: mock.Mock(free=500e9)), \
+                mock.patch.object(d.subprocess, "run", get or mock.Mock(side_effect=AssertionError("unexpected download"))):
             quiet(d.setup)
         return d.SETTINGS
 
@@ -221,6 +224,27 @@ class Setup(Base):
     def test_small_mac_without_lm_studio(self):
         s = self.run_setup([self.dir, "", "n"], memory=8)
         self.assertEqual((s["whisper"], s["summary_model"]), (d.WHISPER_MODELS[1][0], ""))
+
+    def test_downloads_the_suggested_summary_model(self):
+        for memory, name in ((64, "gemma-4-26b-a4b-it"), (36, "google/gemma-4-26b-a4b"), (16, "google/gemma-4-12b"), (8, "google/gemma-4-e2b")):
+            models, asked = {}, []
+
+            def get(args, **kwargs):
+                asked.append(args[1:])
+                models[name] = {"sizeBytes": 2**30}
+                return mock.Mock(returncode=0)
+            s = self.run_setup([self.dir, "", "", "n"], memory, models, get)
+            self.assertEqual(s["summary_model"], name)
+            self.assertEqual((len(asked), asked[0][0], asked[0][2]), (1, "get", "--yes"))
+            os.remove(d.CONFIG)
+
+    def test_failed_download_turns_summaries_off(self):
+        s = self.run_setup([self.dir, "", "", "n"], models={}, get=lambda *a, **k: mock.Mock(returncode=1))
+        self.assertEqual(s["summary_model"], "")
+
+    def test_whisper_from_lm_studio_or_typed_in(self):
+        self.assertEqual(self.run_setup([self.dir, "3", "n"])["whisper"], "me/whisper-mine")
+        self.assertEqual(self.run_setup(["", "4", "", "other/whisper", "n"])["whisper"], "other/whisper")
 
     def test_running_again_keeps_choices(self):
         d.write_settings(self.dir, "my/whisper", "", "Sam", "Dr. K", "/my/prompt.txt")
