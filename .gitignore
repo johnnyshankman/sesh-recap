@@ -10,6 +10,7 @@
 !/dictate.1
 !/install.sh
 !/prompt.txt
+!/requirements-one-mic.txt
 !/requirements.txt
 !/test_dictate.py
 !/uninstall.sh

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Experimental: `dictate transcribe --one-mic` labels two speakers in a recording made with one mic, such as a phone voice memo.
+
 ## 0.9.0
 
 First version prepared for other people to use.

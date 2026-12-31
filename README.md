@@ -50,6 +50,24 @@ Keep the lid open and the Mac plugged in.
 
 See `man dictate` for details.
 
+## In-person sessions (experimental)
+
+If you recorded a session with one mic, such as an iPhone voice memo, `dictate` can guess who is speaking by voice. Install the extra once, then use it on the recording:
+
+```bash
+./install.sh --one-mic
+dictate transcribe --one-mic memo.m4a
+dictate summarize memo.txt
+```
+
+It assumes your therapist speaks first. If the names come out swapped, add `--first me`.
+
+- **Expect some mistakes,** mostly in the first minute while it learns the voices, on short replies, and when you overlap. On real meetings recorded by one tabletop mic, it got 95-98% of speech right in recordings of 9 to 49 minutes. The worst 3-minute clip was 83%.
+- **Two people only.**
+- **For video calls, use `dictate record`.** It records each side separately, which is more accurate.
+
+It uses NVIDIA's Sortformer v2.1 speaker model (236 MB, downloaded on first use), under the NVIDIA Open Model License.
+
 ## Your files
 
 Each session is saved in `~/Documents/dictate`, named by date and time:
@@ -70,7 +88,7 @@ Only your Mac account can read them, and nothing is ever overwritten. **They are
 - **Speed:** on an M1 Max, a 45-minute session takes up to about 5 minutes to transcribe and 1 minute to summarize.
 - **Memory:** the default transcription model uses about 4 GB. Setup marks summary models that may be too big for your Mac. `gemma-4-26b-a4b-it`, which the prompt was written for, needs about 28 GB free.
 
-**Not supported:** in-person sessions with one mic. With more than one other person on the call, they all share one name. Only English has been tested, and only on an M1 Max with macOS 14.
+**Limits:** with more than one other person on the call, they all share one name. Only English has been tested, and only on an M1 Max with macOS 14.
 
 ## Settings
 
