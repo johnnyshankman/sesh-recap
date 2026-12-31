@@ -1,18 +1,28 @@
 # sesh-recap
 
-Keep track of your therapy sessions. `sesh-recap` records a session you have over video call, writes down who said what, and gives you a summary to look back on.
+[![Test](https://github.com/johnnyshankman/sesh-recap/actions/workflows/test.yml/badge.svg)](https://github.com/johnnyshankman/sesh-recap/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![macOS 14+, Apple silicon](https://img.shields.io/badge/macOS_14+-Apple_silicon-lightgrey.svg)
 
-**Everything stays on your Mac.** No account, no cloud, no subscription. Once the models are downloaded, it works offline.
+**Record, transcribe and summarize your therapy sessions, entirely on your Mac.**
 
-```
+`sesh-recap` records a session you have over video call, writes down who said what, and gives you a summary to look back on. No account, no cloud, no subscription. Once the models are downloaded, it works offline.
+
+```console
 $ sesh-recap record
 Press Enter twice to stop.
 ● 12:34   Me ✓   Therapist ✓
 ```
 
+[Install](#install) · [Models](#models) · [Use](#use) · [Your files](#your-files) · [What to expect](#what-to-expect) · [Settings](#settings) · [Troubleshooting](#troubleshooting)
+
 ## Install
 
-You need a Mac with Apple silicon (M1 or newer) and macOS 14 or newer.
+You need a Mac with Apple silicon (M1 or newer), macOS 14 or newer, and [Homebrew](https://brew.sh).
+
+**1. For summaries, install [LM Studio](https://lmstudio.ai/download)** and download a model in it. See [Models](#models) for which one. You can skip this and add it later.
+
+**2. Install `sesh-recap`:**
 
 ```bash
 xcode-select --install
@@ -22,11 +32,56 @@ cd sesh-recap
 ./install.sh
 ```
 
-This starts a short setup that picks a save folder and models, then tests your mic. It downloads about 3 GB in total.
-
-**For summaries**, first install [LM Studio](https://lmstudio.ai) and download a chat model in it. You can skip this and add it later with `sesh-recap setup`.
+**3. Answer the setup questions.** Setup starts by itself, asks for a save folder and models, then tests your mic. Without the summary model, everything is about a 3 GB download.
 
 macOS will ask for two permissions for your terminal app: **Microphone**, and **Screen Recording**, which is how macOS lets it hear the call. No video is kept. Quit and reopen the terminal after allowing them.
+
+## Models
+
+`sesh-recap` uses two models: one to transcribe and one to summarize.
+
+**Recommended, if your Mac can handle them:**
+
+- Transcription: [`mlx-community/whisper-large-v3-turbo`](https://huggingface.co/mlx-community/whisper-large-v3-turbo)
+- Summaries: [`gemma-4-26b-a4b-it`](https://huggingface.co/mlx-community/gemma-4-26b-a4b-it-8bit) (8-bit)
+
+Otherwise, experiment and use whatever runs comfortably. Starting points by memory (Apple menu > About This Mac):
+
+| Memory | Transcription | Summaries | Summary download |
+|---|---|---|---|
+| 8 GB | [`whisper-small-mlx`](https://huggingface.co/mlx-community/whisper-small-mlx) | [`google/gemma-4-e2b`](https://lmstudio.ai/models/google/gemma-4-e2b), or none | 4 GB |
+| 16-24 GB | `whisper-large-v3-turbo` | [`google/gemma-4-12b`](https://lmstudio.ai/models/google/gemma-4-12b) | 7 GB |
+| 32-36 GB | `whisper-large-v3-turbo` | [`google/gemma-4-26b-a4b`](https://lmstudio.ai/models/google/gemma-4-26b-a4b) (4-bit) | 16 GB |
+| 48 GB or more | `whisper-large-v3-turbo` | [`gemma-4-26b-a4b-it`](https://huggingface.co/mlx-community/gemma-4-26b-a4b-it-8bit) (8-bit) | 28 GB |
+
+`sesh-recap` was built and tested with the models in the last row, on a 64 GB M1 Max. `whisper-small-mlx` has had a short test. The other summary models are picked by size, so check their first summaries against the transcript.
+
+### Get the transcription model
+
+Pick one in `sesh-recap setup` and it downloads by itself.
+
+### Get the summary model
+
+**With LM Studio (easiest)**
+
+1. Open LM Studio and press `⌘2` to search for models.
+2. Paste a name from the table, or a Hugging Face link, and download it.
+3. Run `sesh-recap setup` and pick it from the list.
+
+**From Hugging Face**
+
+LM Studio still runs the model, so put it in LM Studio's folder as `publisher/model`:
+
+```bash
+brew install hf
+hf download mlx-community/gemma-4-26b-a4b-it-8bit \
+  --local-dir ~/.lmstudio/models/mlx-community/gemma-4-26b-a4b-it-8bit
+sesh-recap setup
+```
+
+### Switch models later
+
+Run `sesh-recap setup` again. To use a different Whisper model, set `transcription_model` in `~/.config/sesh-recap/config.toml` to its Hugging Face name or to a folder you downloaded. It must be in [MLX format](https://huggingface.co/collections/mlx-community/whisper).
 
 ## Use
 
@@ -68,7 +123,7 @@ Only your Mac account can read them, and nothing is ever overwritten. **They are
 - **Summaries can miss things that matter.** In testing, one skipped a point the two people disagreed on. A summary is a memory aid, not medical advice or a clinical record.
 - **Headphones are best.** On speakers, `sesh-recap` removes your therapist's voice from your mic track. It works well, but small words can go missing when you both talk at once.
 - **Speed:** on an M1 Max, a 45-minute session takes up to about 5 minutes to transcribe and 1 minute to summarize.
-- **Memory:** the default transcription model uses about 4 GB. Setup marks summary models that may be too big for your Mac. `gemma-4-26b-a4b-it`, which the prompt was written for, needs about 28 GB free.
+- **Memory:** `whisper-large-v3-turbo` uses about 4 GB and `whisper-small-mlx` about 2 GB. A summary model needs a little more than its download size.
 
 **Not supported:** in-person sessions with one mic. With more than one other person on the call, they all share one name. Only English has been tested, and only on an M1 Max with macOS 14.
 
@@ -84,10 +139,12 @@ Run `sesh-recap setup`, or edit `~/.config/sesh-recap/config.toml`:
 | `summary_model` | A chat model in LM Studio. Empty means no summaries |
 | `prompt` | Your own summary prompt. Copy `prompt.txt` from this folder as a start |
 
-## Something wrong?
+## Troubleshooting
 
 Run `sesh-recap doctor --test`. It checks everything and tells you how to fix what it finds.
 
+- **Your summary model isn't in the setup list:** open LM Studio once, check that the model shows under My Models, then run setup again.
+- **The Mac slows down or summarizing fails:** pick a smaller summary model.
 - **Transcribing or summarizing failed:** the recording is safe. Run `sesh-recap transcribe` or `sesh-recap summarize` to try again.
 - **Your therapist's words show up under your name:** use headphones or lower the volume.
 
